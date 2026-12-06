@@ -1,0 +1,10 @@
+# Secrets and local state — never commit these
+infra.env
+keys/
+terraform/.terraform/
+terraform/*.tfstate
+terraform/*.tfstate.*
+terraform/terraform.tfvars
+*.key
+*.pem
+cli/target/

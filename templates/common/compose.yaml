@@ -1,0 +1,33 @@
+# Deploys to the OCI server: `infra deploy` locally, or GitHub Actions on push to main.
+# Builds run natively on the ARM server; Caddy picks up the labels and serves HTTPS.
+name: __APP__
+
+services:
+  app:
+    build: .
+    image: __APP__:latest
+    restart: unless-stopped
+    init: true
+    env_file:
+      - path: .env.production   # never commit it; `infra github` stores it as a secret
+        required: false
+    environment:
+      PORT: "__PORT__"
+    networks: [web, db]   # db = shared Postgres at host `postgres:5432`
+    labels:                                           # @web
+      caddy: __DOMAIN__                              # @web
+      caddy.reverse_proxy: "{{upstreams __PORT__}}"   # @web
+    # Persistent files (SQLite, uploads). The label adds the volume to nightly backups.
+    # volumes:
+    #   - data:/data
+
+# volumes:
+#   data:
+#     labels:
+#       infra.backup: "true"
+
+networks:
+  web:
+    external: true
+  db:
+    external: true

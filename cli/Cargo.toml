@@ -1,0 +1,23 @@
+[package]
+name = "infra"
+version = "0.1.0"
+edition = "2021"
+description = "One CLI for every project: deploy, domains, DNS, HTTPS and email on your own Oracle Cloud server"
+
+[[bin]]
+name = "infra"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+console = "0.15"
+dialoguer = { version = "0.11", default-features = false, features = ["password"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+ureq = { version = "2", features = ["json"] }
+
+[profile.release]
+strip = true
+lto = "thin"
