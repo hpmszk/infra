@@ -7,6 +7,7 @@ mod domain;
 mod email;
 mod oci;
 mod project;
+mod resend;
 mod server;
 mod sh;
 mod ssh;
@@ -32,7 +33,7 @@ enum Cmd {
     Setup,
     /// Check tools, sign-ins and the server
     Doctor,
-    /// One-time sign-in to a provider: vercel | cloudflare
+    /// One-time sign-in to a provider: vercel | cloudflare | resend | oci
     Login { provider: String },
     /// Connect the project in this folder (detects its type, picks a domain)
     Init { dir: Option<std::path::PathBuf> },
@@ -118,10 +119,13 @@ enum EmailCmd {
     Setup { domain: String },
     /// Check MX, SPF, DKIM and DMARC
     Status { domain: String },
-    /// SMTP settings for sending (--copy puts the password on the clipboard)
-    Smtp {
+    /// The domain's Resend sending key: --copy to the clipboard, --env into this project's .env.production
+    Key {
+        domain: String,
         #[arg(long)]
         copy: bool,
+        #[arg(long)]
+        env: bool,
     },
 }
 
@@ -146,12 +150,13 @@ fn run(cmd: Cmd) -> Result<()> {
                 Ok(())
             }
             "cloudflare" => dns::cloudflare::login().map(|_| ()),
+            "resend" => resend::login().map(|_| ()),
             "oci" => {
                 sh::run_tty("oci", &["session", "authenticate"])?;
                 ui::info("For a permanent key instead of a 1-hour session, the legacy script's 'infra login' flow still works.");
                 Ok(())
             }
-            other => bail!("unknown provider '{other}' (vercel, cloudflare, oci)"),
+            other => bail!("unknown provider '{other}' (vercel, cloudflare, resend, oci)"),
         },
         Cmd::Init { dir } => {
             need_server(&mut g)?;
@@ -227,7 +232,7 @@ fn run(cmd: Cmd) -> Result<()> {
                 email::report(&config::apex(&config::validate_host(&domain)?));
                 Ok(())
             }
-            EmailCmd::Smtp { copy } => email::smtp(copy),
+            EmailCmd::Key { domain, copy, env } => email::key(&domain, copy, env),
         },
     }
 }
@@ -289,6 +294,8 @@ fn doctor(g: &Global) -> Result<()> {
     let vercel = vt.as_deref().map(|t| dns::vercel::whoami(t).ok()).flatten();
     ui::kv("Vercel DNS", &format!("{} {}", mark(vercel.is_some()), match &vercel { Some(u) => format!("signed in as {u}"), None => "not signed in: run 'infra login vercel' (needed to change Vercel-hosted DNS)".into() }));
     let cf = dns::cloudflare::token().is_some();
+    let rs = resend::key().is_some();
+    ui::kv("Resend (email)", &format!("{} {}", mark(rs), if rs { "API key in Keychain" } else { "not configured: infra login resend (needed to send email)" }));
     ui::kv("Cloudflare DNS", &format!("{} {}", mark(cf), if cf { "token in Keychain" } else { "not configured (only needed for Cloudflare-hosted domains)" }));
 
     ui::header("Server");

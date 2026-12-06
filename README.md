@@ -36,7 +36,8 @@ one you can already SSH into, using your `~/.ssh/config` aliases and keys, and r
 | `infra domain add <d>` | Check registration (whois), find the DNS host, connect to it with your existing sign-in, and attach the domain to this project. |
 | `infra domain list / check <d> / point <host>` | Where each domain points, HTTPS status, email records; point a host at the server. |
 | `infra email setup <d>` | admin@ / support@ / hello@: receiving, SPF, DKIM, DMARC, and sending (optional). |
-| `infra email status <d>` / `infra email smtp [--copy]` | Check email DNS; SMTP settings (the password only goes to the clipboard). |
+| `infra email status <d>` | Check MX, SPF, DKIM, DMARC and Resend verification. |
+| `infra email key <d> [--copy] [--env]` | The domain's Resend sending key: to the clipboard, or into this project's `.env.production` as `RESEND_API_KEY` + `SMTP_*`. |
 | `infra server status / setup / ssh / start / stop / reboot` | The VM. start/stop/reboot go through Oracle Cloud. |
 | `infra doctor` | Which tools and sign-ins are available. |
 
@@ -52,20 +53,28 @@ Add `-y` to accept defaults. It never approves deletions, and never approves DNS
 | Vercel DNS | the Vercel CLI's own session | `infra login vercel` (browser) |
 | Cloudflare DNS | a token in the macOS Keychain | `infra login cloudflare`. Cloudflare's CLI sign-in cannot edit DNS, so this one needs a token, created once. |
 | Namecheap BasicDNS / others | nothing (no usable API) | infra prints each record, then confirms it with DNS lookups |
-| SMTP for sending | created through the OCI CLI, stored in the Keychain | none |
+| Resend (sending email) | one Full-access API key in the Keychain; infra makes a sending-only key per domain from it | `infra login resend` (Resend has no OAuth/CLI sign-in) |
 
 Registrar and DNS host are different things. A domain registered at Namecheap may have its
 DNS served by Vercel; records are then changed at Vercel. Namecheap's API needs an account
 balance threshold and a whitelisted IP, so it is not used.
 
-## Email: what's actually free
+## Email
 
-| Need | Recommendation | Cost |
+`infra email setup <domain>` does all of it: it picks how mail is received, adds the domain to
+Resend for sending, writes every DNS record (DKIM, SPF, MX, DMARC) through your DNS provider, asks
+Resend to verify, and creates a sending-only key.
+
+| Need | How | Cost |
 |---|---|---|
-| Receive at admin@/support@/hello@ into an inbox you already have | **Forward Email** free plan. Configured purely by DNS, so there's no account. Note: the free plan puts the destination address in a public DNS record. | $0 |
-| Real mailboxes | **Zoho Mail Forever Free** (up to 5 users, web and mobile apps, no IMAP). | $0 (Mail Lite ~$1/user/mo for IMAP) |
-| Send as the domain (apps, Gmail "Send mail as") | **OCI Email Delivery**, set up through your Oracle sign-in: DKIM, approved senders, SMTP. The free allowance is small (Oracle documents 200/day for trial accounts; Always Free is reportedly ~100/day). | $0 at low volume |
-| Self-hosted mail server | Not recommended. OCI blocks outbound port 25 by default, cloud IPs have poor reputation, and a 1 GB VM can't run a full mail stack. | |
+| **Send** as admin@/support@/hello@ (apps, Gmail "Send mail as") | **Resend**: domain created through its API, records written to DNS automatically, verified, and a sending-only key per domain. SMTP: `smtp.resend.com`, user `resend`, password = key. | Free: 3,000/month, 100/day, 3 domains (Pro $20/mo for more) |
+| **Receive** into an inbox you already have | **Forward Email** free plan (DNS only). Note: the free plan puts the destination address in public DNS. | $0 |
+| **Real mailboxes** | **Zoho Mail Forever Free** (5 users, web and mobile apps). | $0 |
+
+Resend is for sending. Its "receiving" feature delivers mail to your code through webhooks, not to a
+mailbox, and it needs the domain's lowest-priority MX record, which would clash with Zoho or Forward
+Email. So infra uses Resend to send, and Forward Email or Zoho to receive. Resend's SPF and bounce
+records go on `send.<domain>`, so they never conflict with the receiving provider.
 
 ## Architecture
 
@@ -75,7 +84,7 @@ Mac: infra (Rust) ── ssh (your key, multiplexed) ──▶ your server (e.g.
   │  (docker save | ssh docker load), else on the       /opt/infra/projects/<p>/  compose.yaml  .env (600)  db.env (600)  project.json
   │  server via DOCKER_HOST=ssh://<server>                 /opt/infra/backups   archives taken before anything is deleted
   ├─ Vercel / Cloudflare APIs for DNS                   each project: own compose project, 127.0.0.1:<port>, memory cap,
-  └─ OCI CLI for instances and Email Delivery                         own volumes and optional private Postgres
+  └─ OCI CLI for instances; Resend API for email                           own volumes and optional private Postgres
 ```
 
 * **Isolation:** each project is its own compose project, bound only to localhost, with a memory limit and log rotation. Postgres is per project, so one project can't break another's data.

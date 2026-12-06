@@ -5,12 +5,14 @@
 //!   • Forward Email, free: admin@/support@/hello@ forward to an inbox you already have
 //!   • Zoho Mail Forever Free: real mailboxes (5 users, web + mobile apps), guided sign-up
 //! Sending (optional)
-//!   • OCI Email Delivery through your existing Oracle sign-in: DKIM, approved senders and
-//!     SMTP for apps or Gmail "Send mail as". Free allowance is small (about 100/day).
+//!   • Resend: one API key, then infra adds the domain, writes its DKIM/SPF records to your DNS,
+//!     verifies it, and makes a sending-only key for apps and Gmail "Send mail as" (SMTP).
+//!     Free: 3,000 emails/month, 100/day. Its SPF/bounce records live on send.<domain>, so
+//!     they never clash with your mailbox provider.
 
-use crate::config::{secrets, Global};
+use crate::config::Global;
 use crate::dns::{self, Mode, Record};
-use crate::{oci, sh, ui};
+use crate::{resend, sh, ui};
 use anyhow::{bail, Context, Result};
 
 pub fn mx_provider(mx: &[String]) -> &'static str {
@@ -94,6 +96,9 @@ pub fn report(zone: &str) {
     ui::kv("SPF", &format!("{} {}", mark(spf.is_some()), spf.cloned().unwrap_or_else(|| "missing: receivers may treat your mail as spam".into())));
     ui::kv("DKIM", &format!("{} {}", mark(!dkim.is_empty()), if dkim.is_empty() { "no key at common selectors".into() } else { format!("selectors: {}", dkim.join(", ")) }));
     ui::kv("DMARC", &format!("{} {}", mark(dmarc.is_some()), dmarc.unwrap_or_else(|| "missing".into())));
+    if let Some(st) = resend::status(zone) {
+        ui::kv("sending", &format!("{} Resend: {st}", mark(st == "verified")));
+    }
     for t in txt.iter().filter(|t| t.starts_with("forward-email=")) {
         ui::kv("forwarding", &t.split(',').map(|r| r.split(':').next().unwrap_or("").trim_start_matches("forward-email=").to_string()).collect::<Vec<_>>().join(", "));
     }
@@ -173,17 +178,13 @@ pub fn setup(g: &mut Global, zone_in: &str) -> Result<()> {
     }
 
     // ---- sending
-    let mut smtp = None;
-    if oci::available() && ui::confirm("Set up sending through Oracle Cloud Email Delivery (DKIM-signed, for apps and Gmail 'Send mail as')?", provider == "none")? {
-        let region = oci::region().unwrap_or_default();
-        match oci_sending(&zone, &identities, &mut want) {
-            Ok(()) => {
-                includes.push(format!("include:{}", oci::spf_include(&region)));
-                has_dkim = true;
-                smtp = Some(region);
-            }
-            Err(e) => ui::warn(&format!("OCI Email Delivery couldn't be set up: {e}")),
-        }
+    let mut sending = None;
+    if ui::confirm("Set up sending from this domain with Resend (for apps and Gmail 'Send mail as')?", true)? {
+        let key = resend::connect()?;
+        let dom = resend::ensure_domain(&key, &zone)?;
+        want.extend(resend::records(&dom, &zone));
+        has_dkim = true;
+        sending = Some((key, dom));
     }
 
     // ---- SPF + DMARC
@@ -217,8 +218,18 @@ pub fn setup(g: &mut Global, zone_in: &str) -> Result<()> {
         ui::warn(&format!("not visible yet: {x}"));
     }
     report(&zone);
-    if let Some(region) = smtp {
-        smtp_info(&region, &zone)?;
+    if let Some((key, dom)) = sending {
+        ui::step("Asking Resend to verify the domain");
+        match resend::verify(&key, &dom, 120)?.as_str() {
+            "verified" => ui::ok(&format!("Resend: {zone} verified, ready to send")),
+            st => ui::warn(&format!("Resend: {zone} is '{st}'. DNS can take a while; Resend keeps checking (see 'infra email status {zone}').")),
+        }
+        resend::sending_key(&key, &dom, &zone)?;
+        ui::header("Sending mail");
+        ui::kv("from", &identities.join(", "));
+        ui::kv("SMTP", &format!("{}  port 587 (STARTTLS) or 465 (SSL), username 'resend'", resend::SMTP_HOST));
+        ui::kv("password/API key", &format!("infra email key {zone} --copy   (or --env to add it to this project's .env.production)"));
+        ui::info(&format!("Gmail: Settings → Accounts → 'Send mail as' → add admin@{zone} with the SMTP settings above."));
     }
     Ok(())
 }
@@ -240,103 +251,36 @@ fn dkim_paste(zone: &str, how: &str, want: &mut Vec<(Record, Mode)>) -> Result<(
     Ok(())
 }
 
-/// Email domain + DKIM + approved senders in OCI Email Delivery.
-fn oci_sending(zone: &str, identities: &[String], want: &mut Vec<(Record, Mode)>) -> Result<()> {
-    let t = oci::tenancy()?;
-    ui::step("OCI Email Delivery: email domain");
-    let list = oci::call(&["email", "domain", "list", "--compartment-id", &t, "--name", zone])?;
-    let existing = list["data"]["items"].as_array().and_then(|a| a.iter().find(|d| d["lifecycle-state"] != "DELETED").cloned());
-    let domain_id = match existing {
-        Some(d) => d["id"].as_str().unwrap_or("").to_string(),
-        None => {
-            oci::call(&["email", "domain", "create", "--compartment-id", &t, "--name", zone])?;
-            let mut id = String::new();
-            for _ in 0..30 {
-                let l = oci::call(&["email", "domain", "list", "--compartment-id", &t, "--name", zone])?;
-                if let Some(d) = l["data"]["items"].as_array().and_then(|a| a.iter().find(|d| d["lifecycle-state"] == "ACTIVE")) {
-                    id = d["id"].as_str().unwrap_or("").to_string();
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_secs(3));
-            }
-            if id.is_empty() {
-                bail!("email domain was created but didn't become active");
-            }
-            id
-        }
-    };
-    ui::ok(&format!("Email domain {zone}"));
-
-    ui::step("OCI Email Delivery: DKIM key");
-    let dk = oci::call(&["email", "dkim", "list", "--email-domain-id", &domain_id])?;
-    let mut dkim = dk["data"]["items"].as_array().and_then(|a| a.iter().find(|d| d["lifecycle-state"] != "DELETED" && d["lifecycle-state"] != "FAILED").cloned());
-    if dkim.is_none() {
-        let region_short = oci::region().unwrap_or_default().split('-').nth(1).unwrap_or("oci").chars().take(3).collect::<String>();
-        let ym = sh::run("date", &["-u", "+%Y%m"]).unwrap_or_default().trim().to_string();
-        let selector = format!("{}-{region_short}-{ym}", zone.split('.').next().unwrap_or("infra"));
-        let created = oci::call(&["email", "dkim", "create", "--email-domain-id", &domain_id, "--name", &selector])?;
-        dkim = Some(created["data"].clone());
-    }
-    let dkim = dkim.unwrap();
-    let id = dkim["id"].as_str().context("DKIM has no id")?.to_string();
-    let full = oci::call(&["email", "dkim", "get", "--dkim-id", &id])?;
-    let sub = full["data"]["dns-subdomain-name"].as_str().context("DKIM record name missing")?;
-    let target = full["data"]["cname-record-value"].as_str().context("DKIM CNAME target missing")?;
-    want.push((Record::new(&crate::config::relative(sub.trim_end_matches('.'), zone), "CNAME", target), Mode::Add));
-    ui::ok(&format!("DKIM selector {} ({})", full["data"]["name"].as_str().unwrap_or(""), full["data"]["lifecycle-state"].as_str().unwrap_or("")));
-
-    ui::step("OCI Email Delivery: approved senders");
-    for addr in identities {
-        let l = oci::call(&["email", "sender", "list", "--compartment-id", &t, "--email-address", addr])?;
-        let exists = l["data"].as_array().map(|a| a.iter().any(|s| s["lifecycle-state"] != "DELETED")).unwrap_or(false);
-        if !exists {
-            oci::call(&["email", "sender", "create", "--compartment-id", &t, "--email-address", addr])?;
-        }
-        ui::ok(&format!("{addr} may send"));
-    }
-    Ok(())
-}
-
-/// SMTP settings; the password is created once, stored in the Keychain and only copied to the clipboard.
-pub fn smtp_info(region: &str, zone: &str) -> Result<()> {
-    let host = format!("smtp.email.{region}.oci.oraclecloud.com");
-    let mut user = secrets::get("oci-smtp-username");
-    if user.is_none() {
-        if !ui::confirm("Create SMTP credentials for sending (stored in your macOS Keychain)?", true)? {
-            return Ok(());
-        }
-        let uid = oci::conf("user").context("the OCI profile has no user OCID")?;
-        let c = oci::call(&["iam", "smtp-credential", "create", "--user-id", &uid, "--description", "infra-cli"])?;
-        let u = c["data"]["username"].as_str().context("no username returned")?.to_string();
-        let pw = c["data"]["password"].as_str().context("no password returned")?;
-        secrets::set("oci-smtp-username", &u)?;
-        secrets::set("oci-smtp-password", pw)?;
-        user = Some(u);
-        ui::ok("SMTP credentials created and saved to the Keychain");
-    }
-    ui::header("Sending mail");
-    ui::kv("SMTP server", &format!("{host}  port 587 (STARTTLS)"));
-    ui::kv("username", user.as_deref().unwrap_or(""));
-    ui::kv("password", "infra email smtp --copy  (copies it to the clipboard)");
-    ui::info(&format!("Gmail: Settings → Accounts → 'Send mail as' → add admin@{zone} with the server above."));
-    ui::info("Apps: use the same SMTP settings, From: an approved sender (admin@, support@, hello@).");
-    Ok(())
-}
-
-pub fn smtp(copy: bool) -> Result<()> {
-    let region = oci::region().context("no OCI region configured")?;
-    let user = secrets::get("oci-smtp-username").context("no SMTP credentials yet: run 'infra email setup <domain>' and enable sending")?;
-    ui::kv("SMTP server", &format!("smtp.email.{region}.oci.oraclecloud.com:587"));
-    ui::kv("username", &user);
+/// The domain's sending key: to the clipboard, or into the current project's env file.
+pub fn key(zone_in: &str, copy: bool, env: bool) -> Result<()> {
+    let zone = crate::config::apex(&crate::config::validate_host(zone_in)?);
+    let k = resend::stored_sending_key(&zone).with_context(|| format!("no sending key for {zone} yet: run 'infra email setup {zone}'"))?;
+    ui::kv("SMTP", &format!("{}:587  username 'resend'", resend::SMTP_HOST));
     if copy {
-        let pw = secrets::get("oci-smtp-password").context("password missing from the Keychain")?;
         use std::io::Write;
         let mut c = std::process::Command::new("pbcopy").stdin(std::process::Stdio::piped()).spawn()?;
-        c.stdin.take().unwrap().write_all(pw.as_bytes())?;
+        c.stdin.take().unwrap().write_all(k.as_bytes())?;
         c.wait()?;
-        ui::ok("Password copied to the clipboard");
-    } else {
-        ui::kv("password", "(in the Keychain: --copy puts it on the clipboard)");
+        ui::ok("Sending key copied to the clipboard");
+    }
+    if env {
+        let root = crate::project::current_root()?;
+        let p = crate::config::Project::load(&root)?;
+        let path = root.join(&p.env_file);
+        let cur = std::fs::read_to_string(&path).unwrap_or_default();
+        let mut lines: Vec<String> = cur.lines().filter(|l| !["RESEND_API_KEY=", "SMTP_HOST=", "SMTP_PORT=", "SMTP_USER=", "SMTP_PASS=", "EMAIL_FROM="].iter().any(|k| l.starts_with(k))).map(String::from).collect();
+        lines.push(format!("RESEND_API_KEY={k}"));
+        lines.push(format!("SMTP_HOST={}", resend::SMTP_HOST));
+        lines.push("SMTP_PORT=587".into());
+        lines.push("SMTP_USER=resend".into());
+        lines.push(format!("SMTP_PASS={k}"));
+        lines.push(format!("EMAIL_FROM=hello@{zone}"));
+        std::fs::write(&path, lines.join("\n") + "\n")?;
+        crate::detect::protect_env(&root, &p.env_file)?;
+        ui::ok(&format!("Added RESEND_API_KEY and SMTP_* to {} (gitignored). Apply with 'infra env' or 'infra deploy'.", p.env_file));
+    }
+    if !copy && !env {
+        ui::kv("key", "(in the Keychain: --copy or --env)");
     }
     Ok(())
 }

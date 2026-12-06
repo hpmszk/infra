@@ -117,14 +117,3 @@ pub fn instances() -> Result<Vec<Instance>> {
     }
     Ok(out)
 }
-
-/// OCI Email Delivery's SPF include for the tenancy's region.
-pub fn spf_include(region: &str) -> &'static str {
-    if region.starts_with("ap-") {
-        "ap.rp.oracleemaildelivery.com"
-    } else if region.starts_with("eu-") || region.starts_with("uk-") || region.starts_with("me-") || region.starts_with("af-") || region.starts_with("il-") {
-        "eu.rp.oracleemaildelivery.com"
-    } else {
-        "rp.oracleemaildelivery.com"
-    }
-}
