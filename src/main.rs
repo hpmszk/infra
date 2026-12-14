@@ -6,6 +6,7 @@ mod dns;
 mod domain;
 mod email;
 mod oci;
+mod platform;
 mod project;
 mod resend;
 mod server;

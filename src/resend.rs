@@ -1,5 +1,5 @@
 //! Resend: sending email from your domains. One full-access API key, created once in the browser
-//! and kept in the macOS Keychain; per-domain sending-only keys are created from it for apps.
+//! and kept in the OS secret store; per-domain sending-only keys are created from it for apps.
 //! API: https://resend.com/docs/api-reference
 
 use crate::config::secrets;
@@ -29,28 +29,33 @@ fn call(key: &str, method: &str, path: &str, body: Option<Value>) -> Result<Valu
         Ok(r) => Ok(r.into_json().unwrap_or(Value::Null)),
         Err(ureq::Error::Status(code, r)) => {
             let v: Value = r.into_json().unwrap_or(Value::Null);
-            bail!("Resend HTTP {code}: {}", v["message"].as_str().unwrap_or("request failed"))
+            bail!(
+                "Resend HTTP {code}: {}",
+                v["message"].as_str().unwrap_or("request failed")
+            )
         }
         Err(e) => Err(e.into()),
     }
 }
 
 pub fn key() -> Option<String> {
-    std::env::var("RESEND_API_KEY").ok().or_else(|| secrets::get(KEY))
+    std::env::var("RESEND_API_KEY")
+        .ok()
+        .or_else(|| secrets::get(KEY))
 }
 
 pub fn login() -> Result<String> {
     ui::info("Resend has no CLI sign-in, so it needs one API key (one time):");
     ui::info("  1. Sign up / sign in at https://resend.com (free: 3,000 emails/month, 100/day)");
     ui::info("  2. API Keys → Create API Key → Permission: Full access → copy it");
-    let _ = std::process::Command::new("open").arg("https://resend.com/api-keys").status();
-    let k = ui::secret("Paste the API key (hidden; stored in your macOS Keychain)")?;
+    crate::platform::open_url("https://resend.com/api-keys");
+    let k = ui::secret("Paste the API key (hidden; stored in your system secret store)")?;
     if !k.starts_with("re_") {
         bail!("Resend keys start with re_");
     }
     call(&k, "GET", "/domains", None).context("Resend rejected the key (it needs Full access)")?;
     secrets::set(KEY, &k)?;
-    ui::ok("Resend key verified and saved to the Keychain");
+    ui::ok("Resend key verified and saved to the secret store");
     Ok(k)
 }
 
@@ -64,18 +69,32 @@ pub fn connect() -> Result<String> {
 /// The Resend domain for `zone`, created if missing. Returns its full JSON (with DNS records).
 pub fn ensure_domain(key: &str, zone: &str) -> Result<Value> {
     let list = call(key, "GET", "/domains", None)?;
-    let found = list["data"].as_array().and_then(|a| a.iter().find(|d| d["name"] == zone).cloned());
+    let found = list["data"]
+        .as_array()
+        .and_then(|a| a.iter().find(|d| d["name"] == zone).cloned());
     let id = match found {
         Some(d) => {
-            ui::ok(&format!("{zone} is already in Resend ({})", d["status"].as_str().unwrap_or("?")));
+            ui::ok(&format!(
+                "{zone} is already in Resend ({})",
+                d["status"].as_str().unwrap_or("?")
+            ));
             d["id"].as_str().unwrap_or("").to_string()
         }
         None => {
-            let regions = ["us-east-1", "eu-west-1", "ap-northeast-1", "sa-east-1"].map(String::from);
+            let regions =
+                ["us-east-1", "eu-west-1", "ap-northeast-1", "sa-east-1"].map(String::from);
             let i = ui::select("Send from which Resend region?", &regions, 0)?;
-            let d = call(key, "POST", "/domains", Some(json!({ "name": zone, "region": regions[i] })))?;
+            let d = call(
+                key,
+                "POST",
+                "/domains",
+                Some(json!({ "name": zone, "region": regions[i] })),
+            )?;
             ui::ok(&format!("Added {zone} to Resend ({})", regions[i]));
-            d["id"].as_str().context("Resend returned no domain id")?.to_string()
+            d["id"]
+                .as_str()
+                .context("Resend returned no domain id")?
+                .to_string()
         }
     };
     call(key, "GET", &format!("/domains/{id}"), None)
@@ -91,7 +110,11 @@ pub fn records(domain: &Value, zone: &str) -> Vec<(Record, Mode)> {
         let name = r["name"].as_str().unwrap_or("");
         let name = crate::config::relative(name.trim_end_matches('.'), zone);
         let rtype = r["type"].as_str().unwrap_or("");
-        let value = r["value"].as_str().unwrap_or("").trim_matches('"').to_string();
+        let value = r["value"]
+            .as_str()
+            .unwrap_or("")
+            .trim_matches('"')
+            .to_string();
         let rec = match rtype {
             "MX" => Record::mx(&name, r["priority"].as_u64().unwrap_or(10) as u16, &value),
             _ => Record::new(&name, rtype, &value),
@@ -123,16 +146,28 @@ pub fn verify(key: &str, domain: &Value, secs: u64) -> Result<String> {
     }
 }
 
-/// A sending-only key limited to this domain, for apps and SMTP. Created once, kept in the Keychain.
+/// A sending-only key limited to this domain, for apps and SMTP. Created once, kept in the secret store.
 pub fn sending_key(key: &str, domain: &Value, zone: &str) -> Result<String> {
     if let Some(k) = secrets::get(&send_key_account(zone)) {
         return Ok(k);
     }
     let id = domain["id"].as_str().context("no domain id")?;
-    let r = call(key, "POST", "/api-keys", Some(json!({ "name": format!("infra {zone}"), "permission": "sending_access", "domain_id": id })))?;
-    let t = r["token"].as_str().context("Resend returned no key")?.to_string();
+    let r = call(
+        key,
+        "POST",
+        "/api-keys",
+        Some(
+            json!({ "name": format!("infra {zone}"), "permission": "sending_access", "domain_id": id }),
+        ),
+    )?;
+    let t = r["token"]
+        .as_str()
+        .context("Resend returned no key")?
+        .to_string();
     secrets::set(&send_key_account(zone), &t)?;
-    ui::ok(&format!("Created a sending-only key for {zone} (saved to the Keychain)"));
+    ui::ok(&format!(
+        "Created a sending-only key for {zone} (saved to the secret store)"
+    ));
     Ok(t)
 }
 
@@ -143,7 +178,11 @@ pub fn stored_sending_key(zone: &str) -> Option<String> {
 pub fn status(zone: &str) -> Option<String> {
     let k = key()?;
     let list = call(&k, "GET", "/domains", None).ok()?;
-    list["data"].as_array()?.iter().find(|d| d["name"] == zone).and_then(|d| d["status"].as_str().map(String::from))
+    list["data"]
+        .as_array()?
+        .iter()
+        .find(|d| d["name"] == zone)
+        .and_then(|d| d["status"].as_str().map(String::from))
 }
 
 #[cfg(test)]

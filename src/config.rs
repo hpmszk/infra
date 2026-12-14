@@ -1,7 +1,7 @@
 //! Two kinds of settings, neither holding secrets:
 //!   ~/.config/infra/config.toml   shared: the server, known domains, DNS accounts
 //!   <project>/infra.toml          per project: name, type, port, domains
-//! Secrets live in the macOS Keychain (see `secrets`) or on the server with mode 600.
+//! Secrets live in the OS secret store (see `platform::secrets`) or on the server with mode 600.
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -59,7 +59,8 @@ impl Global {
     pub fn save(&self) -> Result<()> {
         std::fs::create_dir_all(config_dir())?;
         let body = format!(
-            "# infra shared settings. No secrets here: they live in the macOS Keychain.\n{}",
+            "# infra shared settings. No secrets here: they live in the {}.\n{}",
+            crate::platform::KEYCHAIN,
             toml::to_string_pretty(self)?
         );
         std::fs::write(Self::path(), body)?;
@@ -176,7 +177,12 @@ pub fn slug(s: &str) -> String {
             out.push('-');
         }
     }
-    out.trim_matches('-').chars().take(40).collect::<String>().trim_end_matches('-').to_string()
+    out.trim_matches('-')
+        .chars()
+        .take(40)
+        .collect::<String>()
+        .trim_end_matches('-')
+        .to_string()
 }
 
 pub fn validate_name(n: &str) -> Result<()> {
@@ -229,45 +235,67 @@ pub fn sslip(name: &str, ip: &str) -> String {
     format!("{name}.{}.sslip.io", ip.replace('.', "-"))
 }
 
-/// Secrets in the macOS Keychain, through the `security` tool.
-pub mod secrets {
-    use anyhow::{bail, Result};
-    use std::process::{Command, Stdio};
-    const SERVICE: &str = "infra-cli";
+pub use crate::platform::secrets;
 
-    pub fn get(account: &str) -> Option<String> {
-        let out = Command::new("security")
-            .args(["find-generic-password", "-s", SERVICE, "-a", account, "-w"])
-            .stderr(Stdio::null())
-            .output()
-            .ok()?;
-        out.status
-            .success()
-            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
-            .filter(|s| !s.is_empty())
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slugs_are_safe_project_names() {
+        assert_eq!(slug("My New Business!"), "my-new-business");
+        assert_eq!(slug("--api__v2--"), "api-v2");
+        assert!(validate_name("my-app").is_ok());
+        assert!(validate_name("My App").is_err());
     }
 
-    /// The secret is passed through `security -i` on stdin so it never shows in `ps`.
-    pub fn set(account: &str, value: &str) -> Result<()> {
-        use std::io::Write;
-        let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
-        let mut child = Command::new("security")
-            .arg("-i")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        writeln!(
-            child.stdin.take().unwrap(),
-            "add-generic-password -U -s \"{}\" -a \"{}\" -w \"{}\"",
-            SERVICE,
-            esc(account),
-            esc(value)
-        )?;
-        let out = child.wait_with_output()?;
-        if !out.status.success() || !out.stderr.is_empty() {
-            bail!("could not save to the Keychain: {}", String::from_utf8_lossy(&out.stderr).trim());
+    #[test]
+    fn hosts_are_validated_and_normalised() {
+        assert_eq!(
+            validate_host("App.Example.COM.").unwrap(),
+            "app.example.com"
+        );
+        assert!(validate_host("localhost").is_err());
+        assert!(validate_host("-bad.example.com").is_err());
+        assert!(validate_host("a b.com").is_err());
+    }
+
+    #[test]
+    fn apex_and_relative_names() {
+        assert_eq!(apex("api.example.com"), "example.com");
+        assert_eq!(apex("example.com"), "example.com");
+        assert_eq!(apex("shop.example.co.uk"), "example.co.uk");
+        assert_eq!(relative("example.com", "example.com"), "");
+        assert_eq!(relative("a.b.example.com", "example.com"), "a.b");
+        assert_eq!(sslip("app", "1.2.3.4"), "app.1-2-3-4.sslip.io");
+    }
+
+    #[test]
+    fn project_file_round_trips_with_defaults() {
+        let p: Project = toml::from_str("name = \"x\"\nkind = \"node\"\nport = 3000\n").unwrap();
+        assert_eq!(p.memory, "256m");
+        assert_eq!(p.env_file, ".env.production");
+        assert!(p.web && !p.postgres && p.domains.is_empty());
+        let again: Project = toml::from_str(&toml::to_string(&p).unwrap()).unwrap();
+        assert_eq!(again.port, 3000);
+    }
+
+    #[test]
+    fn longest_matching_domain_wins() {
+        let mut g = Global::default();
+        for n in ["example.com", "shop.example.com"] {
+            g.upsert_domain(Domain {
+                name: n.into(),
+                dns: "vercel".into(),
+                registrar: None,
+                expires: None,
+            });
         }
-        Ok(())
+        assert_eq!(
+            g.domain_for("a.shop.example.com").unwrap().name,
+            "shop.example.com"
+        );
+        assert_eq!(g.domain_for("www.example.com").unwrap().name, "example.com");
+        assert!(g.domain_for("other.org").is_none());
     }
 }

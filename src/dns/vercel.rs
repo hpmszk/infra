@@ -22,7 +22,7 @@ fn cli_auth_files() -> Vec<std::path::PathBuf> {
     ]
 }
 
-/// Token from the environment, the Keychain, or the Vercel CLI's sign-in file.
+/// Token from the environment, the secret store, or the Vercel CLI's sign-in file.
 pub fn token() -> Option<String> {
     if let Ok(t) = std::env::var("VERCEL_TOKEN") {
         return Some(t);
@@ -48,21 +48,31 @@ fn req(token: &str, method: &str, path: &str, team: Option<&str>) -> ureq::Reque
         url.push_str(if url.contains('?') { "&" } else { "?" });
         url.push_str(&format!("teamId={t}"));
     }
-    ureq::request(method, &url).set("Authorization", &format!("Bearer {token}")).timeout(std::time::Duration::from_secs(30))
+    ureq::request(method, &url)
+        .set("Authorization", &format!("Bearer {token}"))
+        .timeout(std::time::Duration::from_secs(30))
 }
 
 fn err_text(e: ureq::Error) -> String {
     match e {
         ureq::Error::Status(code, r) => {
             let body: Value = r.into_json().unwrap_or(Value::Null);
-            format!("HTTP {code}: {}", body["error"]["message"].as_str().unwrap_or("request failed"))
+            format!(
+                "HTTP {code}: {}",
+                body["error"]["message"]
+                    .as_str()
+                    .unwrap_or("request failed")
+            )
         }
         other => other.to_string(),
     }
 }
 
 pub fn whoami(token: &str) -> Result<String> {
-    let v: Value = req(token, "GET", "/v2/user", None).call().map_err(|e| anyhow::anyhow!(err_text(e)))?.into_json()?;
+    let v: Value = req(token, "GET", "/v2/user", None)
+        .call()
+        .map_err(|e| anyhow::anyhow!(err_text(e)))?
+        .into_json()?;
     Ok(v["user"]["username"].as_str().unwrap_or("?").to_string())
 }
 
@@ -89,14 +99,19 @@ impl Vercel {
         let tok = match tok {
             Some(t) => t,
             None => {
-                ui::info(&format!("{zone} uses Vercel DNS, and this Mac is not signed in to Vercel."));
+                ui::info(&format!(
+                    "{zone} uses Vercel DNS, and this computer is not signed in to Vercel."
+                ));
                 if !ui::confirm("Sign in to Vercel now?", true)? {
                     bail!("Vercel sign-in is needed to change {zone}'s DNS");
                 }
                 login()?
             }
         };
-        let mut v = Vercel { token: tok, team: g.vercel_team_id.clone() };
+        let mut v = Vercel {
+            token: tok,
+            team: g.vercel_team_id.clone(),
+        };
         v.team = v.find_owner(zone)?;
         if v.team != g.vercel_team_id {
             g.vercel_team_id = v.team.clone();
@@ -121,7 +136,10 @@ impl Vercel {
                 return Ok(c);
             }
         }
-        bail!("{zone} is not in your Vercel account or its teams (signed in as {})", whoami(&self.token).unwrap_or_default())
+        bail!(
+            "{zone} is not in your Vercel account or its teams (signed in as {})",
+            whoami(&self.token).unwrap_or_default()
+        )
     }
 }
 
@@ -165,17 +183,27 @@ impl Provider for Vercel {
         if let Some(p) = r.priority {
             body["mxPriority"] = json!(p);
         }
-        req(&self.token, "POST", &format!("/v2/domains/{zone}/records"), self.team.as_deref())
-            .send_json(body)
-            .map_err(|e| anyhow::anyhow!("adding {}: {}", r.show(zone), err_text(e)))?;
+        req(
+            &self.token,
+            "POST",
+            &format!("/v2/domains/{zone}/records"),
+            self.team.as_deref(),
+        )
+        .send_json(body)
+        .map_err(|e| anyhow::anyhow!("adding {}: {}", r.show(zone), err_text(e)))?;
         Ok(())
     }
 
     fn delete(&self, zone: &str, r: &Record) -> Result<()> {
         let id = r.id.as_deref().context("record has no id")?;
-        req(&self.token, "DELETE", &format!("/v2/domains/{zone}/records/{id}"), self.team.as_deref())
-            .call()
-            .map_err(|e| anyhow::anyhow!("removing {}: {}", r.show(zone), err_text(e)))?;
+        req(
+            &self.token,
+            "DELETE",
+            &format!("/v2/domains/{zone}/records/{id}"),
+            self.team.as_deref(),
+        )
+        .call()
+        .map_err(|e| anyhow::anyhow!("removing {}: {}", r.show(zone), err_text(e)))?;
         Ok(())
     }
 }
