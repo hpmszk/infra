@@ -1,8 +1,0 @@
-.git
-.github
-node_modules
-.next
-coverage
-npm-debug.log*
-.env*
-!.env.production

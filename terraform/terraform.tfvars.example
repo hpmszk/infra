@@ -1,8 +1,0 @@
-# Copy to terraform.tfvars to override defaults. Everything is optional:
-# tenancy/user/region are read from ~/.oci/config by `infra up`.
-
-# name           = "apps"
-# ocpus          = 4
-# memory_gb      = 24
-# boot_volume_gb = 150   # 200 GB total is free across all boot + block volumes
-# enable_backups = true

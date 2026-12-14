@@ -1,10 +1,13 @@
-# Secrets and local state — never commit these
-infra.env
-keys/
-terraform/.terraform/
-terraform/*.tfstate
-terraform/*.tfstate.*
-terraform/terraform.tfvars
+# Build output
+/target/
+
+# Local secrets and state, never committed
+.env
+.env.*
 *.key
 *.pem
-cli/target/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/
