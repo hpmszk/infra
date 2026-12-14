@@ -69,7 +69,8 @@ clipboard.
 
 Resend can receive mail, but it delivers it to your code through webhooks, not to a mailbox. It also
 needs the domain's lowest-priority MX record, which would take mail away from your mailbox or
-forwarding provider. infra therefore uses Resend for sending only.
+forwarding provider. infra therefore uses Resend for sending only: it never writes Resend's receiving
+record, and warns if receiving is switched on in Resend while another provider handles your mail.
 
 ## Checking
 

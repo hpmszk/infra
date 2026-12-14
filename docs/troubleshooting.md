@@ -52,6 +52,10 @@ domain: `infra login vercel`.
 **Resend stays `pending`.** DNS can take a while. Run `infra email status <domain>`, or re-run
 `infra email setup <domain>`, which is idempotent and asks Resend to check again.
 
+**Mail arrives at the wrong provider** (for example Resend instead of Zoho). Mail goes to the MX
+record with the lowest priority number; `infra email status` shows which provider that is. Remove the
+unwanted MX record at your DNS host, or turn receiving off at that provider.
+
 **Mail to the domain bounces.** It has no MX: `infra email setup <domain>` and choose a receiving
 option.
 

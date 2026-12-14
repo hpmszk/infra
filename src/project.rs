@@ -545,7 +545,7 @@ pub fn deploy(g: &mut Global, root: &Path, opts: DeployOpts) -> Result<()> {
         })
         .collect::<std::collections::BTreeSet<_>>()
     {
-        if sh::dig("MX", &zone, None).is_empty() {
+        if crate::email::mx_lookup(&zone).is_empty() {
             ui::info(&format!("{zone} has no email yet."));
             if ui::confirm(&format!("Set up admin@/support@/hello@{zone} now?"), false)? {
                 crate::email::setup(g, &zone)?;

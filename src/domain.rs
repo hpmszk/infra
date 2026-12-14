@@ -103,7 +103,7 @@ pub fn add(g: &mut Global, input: &str) -> Result<()> {
     // Current state.
     let a = sh::dig("A", &zone, None);
     let www = sh::dig("A", &format!("www.{zone}"), None);
-    let mx = sh::dig("MX", &zone, None);
+    let mx = crate::email::mx_lookup(&zone);
     let where_ = |ips: &[String]| -> String {
         if ips.is_empty() {
             return "nothing".into();
@@ -212,7 +212,7 @@ pub fn list(g: &Global) -> Result<()> {
                 .map(String::from)
                 .unwrap_or_else(|| a.join(","))
         };
-        let mx = sh::dig("MX", &d.name, None);
+        let mx = crate::email::mx_lookup(&d.name);
         let mail = if mx.is_empty() {
             "-".to_string()
         } else {

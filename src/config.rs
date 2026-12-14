@@ -222,9 +222,9 @@ pub fn apex(host: &str) -> String {
     labels[n.saturating_sub(2)..].join(".")
 }
 
-/// The record name relative to its zone: "" for the apex.
+/// The record name relative to its zone: "" for the apex (also written "@").
 pub fn relative(host: &str, zone: &str) -> String {
-    if host == zone {
+    if host == zone || host == "@" || host.is_empty() {
         String::new()
     } else {
         host.trim_end_matches(&format!(".{zone}")).to_string()
@@ -266,6 +266,7 @@ mod tests {
         assert_eq!(apex("example.com"), "example.com");
         assert_eq!(apex("shop.example.co.uk"), "example.co.uk");
         assert_eq!(relative("example.com", "example.com"), "");
+        assert_eq!(relative("@", "example.com"), "");
         assert_eq!(relative("a.b.example.com", "example.com"), "a.b");
         assert_eq!(sslip("app", "1.2.3.4"), "app.1-2-3-4.sslip.io");
     }

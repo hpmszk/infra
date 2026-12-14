@@ -100,11 +100,12 @@ pub fn ensure_domain(key: &str, zone: &str) -> Result<Value> {
     call(key, "GET", &format!("/domains/{id}"), None)
 }
 
-/// Resend's DNS records as infra records (tracking records are skipped: tracking stays off).
+/// Resend's sending records as infra records. Skipped: tracking (stays off) and receiving, whose
+/// root MX would take mail away from the domain's mailbox or forwarding provider.
 pub fn records(domain: &Value, zone: &str) -> Vec<(Record, Mode)> {
     let mut out = vec![];
     for r in domain["records"].as_array().into_iter().flatten() {
-        if r["record"] == "Tracking" {
+        if r["record"] == "Tracking" || r["record"] == "Receiving" {
             continue;
         }
         let name = r["name"].as_str().unwrap_or("");
@@ -171,6 +172,11 @@ pub fn sending_key(key: &str, domain: &Value, zone: &str) -> Result<String> {
     Ok(t)
 }
 
+/// Whether receiving is switched on for this domain in Resend.
+pub fn receiving_enabled(domain: &Value) -> bool {
+    domain["capabilities"]["receiving"] == "enabled"
+}
+
 pub fn stored_sending_key(zone: &str) -> Option<String> {
     secrets::get(&send_key_account(zone))
 }
@@ -196,10 +202,11 @@ mod tests {
             { "record": "DKIM", "name": "resend._domainkey", "type": "TXT", "value": "p=MIGfKEY" },
             { "record": "SPF", "name": "send", "type": "MX", "value": "feedback-smtp.us-east-1.amazonses.com", "priority": 10 },
             { "record": "SPF", "name": "send", "type": "TXT", "value": "\"v=spf1 include:amazonses.com ~all\"" },
-            { "record": "Tracking", "name": "links.example.com", "type": "CNAME", "value": "links1.resend-dns.com" }
+            { "record": "Tracking", "name": "links.example.com", "type": "CNAME", "value": "links1.resend-dns.com" },
+            { "record": "Receiving", "name": "@", "type": "MX", "value": "receive-apne1.forge.rmta.net", "priority": 9 }
         ]});
         let want = records(&dom, "example.com");
-        assert_eq!(want.len(), 3, "tracking record is skipped");
+        assert_eq!(want.len(), 3, "tracking and receiving records are skipped");
         assert_eq!(want[0].0.name, "resend._domainkey");
         assert_eq!(want[1].0.priority, Some(10));
         assert_eq!(want[2].0.value, "v=spf1 include:amazonses.com ~all");

@@ -15,6 +15,48 @@ use crate::dns::{self, Mode, Record};
 use crate::{resend, sh, ui};
 use anyhow::{bail, Context, Result};
 
+/// MX records that accept mail. A "null MX" (`0 .`, RFC 7505) means the domain takes no mail.
+pub fn real_mx(answers: Vec<String>) -> Vec<String> {
+    answers
+        .into_iter()
+        .filter(|m| m.split_whitespace().nth(1).is_some_and(|h| h != "."))
+        .collect()
+}
+
+/// The domain's mail servers, as `<priority> <host>`.
+pub fn mx_lookup(zone: &str) -> Vec<String> {
+    real_mx(sh::dig("MX", zone, None))
+}
+
+/// The provider that actually gets the mail (lowest priority number), and any others listed.
+pub fn mx_routing(mx: &[String]) -> (&'static str, Vec<&'static str>) {
+    let mut sorted: Vec<(u32, &String)> = mx
+        .iter()
+        .map(|m| {
+            (
+                m.split_whitespace()
+                    .next()
+                    .and_then(|p| p.parse().ok())
+                    .unwrap_or(u32::MAX),
+                m,
+            )
+        })
+        .collect();
+    sorted.sort_by_key(|(p, _)| *p);
+    let primary = sorted
+        .first()
+        .map(|(_, m)| mx_provider(std::slice::from_ref(*m)))
+        .unwrap_or("none");
+    let mut others = vec![];
+    for (_, m) in &sorted {
+        let p = mx_provider(std::slice::from_ref(*m));
+        if p != primary && !others.contains(&p) {
+            others.push(p);
+        }
+    }
+    (primary, others)
+}
+
 pub fn mx_provider(mx: &[String]) -> &'static str {
     let all = mx.join(" ").to_lowercase();
     if all.contains("zoho") {
@@ -29,6 +71,8 @@ pub fn mx_provider(mx: &[String]) -> &'static str {
         "Cloudflare Email Routing"
     } else if all.contains("improvmx") {
         "ImprovMX"
+    } else if all.contains("rmta.net") || all.contains("resend") {
+        "Resend"
     } else if all.contains("migadu") {
         "Migadu"
     } else if all.is_empty() {
@@ -114,7 +158,7 @@ fn find_dkim(zone: &str) -> Vec<String> {
 }
 
 pub fn report(zone: &str) {
-    let mx = sh::dig("MX", zone, None);
+    let mx = mx_lookup(zone);
     let txt = sh::dig("TXT", zone, None);
     let spf = txt.iter().find(|t| t.to_lowercase().starts_with("v=spf1"));
     let dmarc = sh::dig("TXT", &format!("_dmarc.{zone}"), None)
@@ -137,10 +181,17 @@ pub fn report(zone: &str) {
             if mx.is_empty() {
                 "none: mail to this domain bounces".into()
             } else {
-                format!("{} ({})", mx_provider(&mx), mx.join(", "))
+                format!("{} ({})", mx_routing(&mx).0, mx.join(", "))
             }
         ),
     );
+    let (primary, others) = mx_routing(&mx);
+    if !others.is_empty() {
+        ui::warn(&format!(
+            "Mail is delivered to {primary} first (lowest MX priority); the other servers ({}) are only used when {primary} is unreachable.",
+            others.join(", ")
+        ));
+    }
     ui::kv(
         "SPF",
         &format!(
@@ -208,11 +259,11 @@ pub fn setup(g: &mut Global, zone_in: &str) -> Result<()> {
         .map(|r| r.value.clone())
         .collect();
     let mx_now = if mx_now.is_empty() {
-        sh::dig("MX", &zone, None)
+        mx_lookup(&zone)
     } else {
         mx_now
     };
-    let provider = mx_provider(&mx_now);
+    let provider = mx_routing(&mx_now).0;
     let spf_now = records
         .iter()
         .find(|r| {
@@ -332,6 +383,12 @@ pub fn setup(g: &mut Global, zone_in: &str) -> Result<()> {
     )? {
         let key = resend::connect()?;
         let dom = resend::ensure_domain(&key, &zone)?;
+        if resend::receiving_enabled(&dom) && !matches!(provider, "none" | "Resend") {
+            ui::warn(&format!(
+                "Receiving is enabled for {zone} in Resend. Its MX record would take mail away from {provider}, so infra leaves it out."
+            ));
+            ui::info("To receive with Resend instead, turn receiving off in your current provider first; otherwise turn it off in Resend (Domains → receiving).");
+        }
         want.extend(resend::records(&dom, &zone));
         has_dkim = true;
         sending = Some((key, dom));
@@ -511,6 +568,14 @@ mod tests {
             "Forward Email"
         );
         assert_eq!(mx_provider(&[]), "none");
+        assert!(
+            real_mx(vec!["0".into(), "0 .".into()]).is_empty(),
+            "null MX means no mail"
+        );
+        assert_eq!(
+            real_mx(vec!["10 mx.zoho.com".into()]),
+            vec!["10 mx.zoho.com"]
+        );
         assert_eq!(
             spf_for("Zoho Mail", &["10 mx.zoho.eu".into()]).unwrap(),
             "include:zoho.eu"
