@@ -42,4 +42,6 @@ a DNS provider or Resend should keep its decision logic in a pure function that 
   ```
 
   The [release workflow](.github/workflows/release.yml) builds macOS and Linux binaries (x86_64 and
-  arm64) and publishes the GitHub release with checksums.
+  arm64) and publishes the GitHub release with checksums. If a build job fails for reasons outside the code
+  (for example no macOS runner was available), publish the same tag again from *Actions → Release →
+  Run workflow*, or `gh workflow run release.yml -f tag=vX.Y.Z`.
