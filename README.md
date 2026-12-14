@@ -1,100 +1,135 @@
 # infra
 
-One CLI for every project: deploy, domains, DNS, HTTPS, business email and the server itself.
+[![CI](https://github.com/hpmszk/infra/actions/workflows/ci.yml/badge.svg)](https://github.com/hpmszk/infra/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/hpmszk/infra)](https://github.com/hpmszk/infra/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+**One CLI to run all your projects on your own server: deploy, domains, DNS, HTTPS and business email.**
 No dashboard, no per-project server config, no API keys to copy around.
 
 ```bash
 cd ~/projects/my-new-business
-infra init        # detects the project, asks for a name and a domain
-infra deploy      # builds, deploys, points DNS, gets HTTPS, checks it's healthy
+infra init      # detects the project, picks a name and a domain
+infra deploy    # builds, ships, points DNS, gets HTTPS, checks health, rolls back on failure
 ```
+
+```
+Deploying my-new-business → my-server (203.0.113.10)
+→ DNS for my-new-business.com
+✓ my-new-business.com → 203.0.113.10
+→ Building infra/my-new-business:20261214093012-3f2a1c9 on the server
+✓ Image ready on the server
+✓ Uploaded .env.production (kept private on the server)
+✓ App is healthy
+✓ Routed my-new-business.com, www.my-new-business.com
+✓ https://my-new-business.com → HTTP 200
+
+Live: https://my-new-business.com  https://www.my-new-business.com
+```
+
+## What it does
+
+- **Deploys anything.** It detects Next.js, Vite/React and other static-build apps, Node, Python
+  (FastAPI/Flask/Django), Rust, Go, plain static sites, or your own `Dockerfile`, and writes a
+  Dockerfile if you don't have one.
+- **Runs many projects on one server.** Each project is its own Docker Compose project, bound to
+  localhost, with a memory limit, its own volumes and an optional private Postgres. One shared Caddy
+  proxy gives every project automatic HTTPS from Let's Encrypt.
+- **Deploys safely.** Every deploy is health-checked; a failing release rolls back to the previous
+  one automatically.
+- **Manages domains and DNS.** It finds where a domain's DNS is hosted and writes records through
+  that provider (Vercel DNS, Cloudflare). Other DNS hosts get the exact records to add, which infra
+  then checks with live lookups.
+- **Sets up business email.** It handles admin@, support@ and hello@: receiving (forwarding or
+  mailboxes), sending through [Resend](https://resend.com), and SPF, DKIM and DMARC records, all
+  written to DNS and verified.
+- **Operates the server.** `infra status` shows memory, CPU, disk, network, containers and
+  storage, with advice when resources run short. `infra clean` frees space without touching data.
+- **Reuses the sign-ins you already have.** It uses your SSH keys, the OCI CLI, the Vercel CLI and
+  `gh`. The few tokens it needs (Resend, Cloudflare) are asked for once and kept in the OS secret
+  store, never in files.
 
 ## Install
 
+**Prebuilt binary** (macOS and Linux, x86_64 and arm64):
+
 ```bash
-cargo install --path cli       # puts `infra` in ~/.cargo/bin
-infra setup                    # once: finds your server, installs the shared HTTPS proxy
+curl -fsSL https://raw.githubusercontent.com/hpmszk/infra/main/install.sh | sh
 ```
 
-`infra setup` lists your Oracle Cloud instances through the OCI CLI's existing sign-in. It finds the
-one you can already SSH into, using your `~/.ssh/config` aliases and keys, and records it in
-`~/.config/infra/config.toml`. Nothing secret is stored there.
+**With Cargo:**
+
+```bash
+cargo install --git https://github.com/hpmszk/infra --tag v0.1.0
+```
+
+**From source:**
+
+```bash
+git clone https://github.com/hpmszk/infra && cd infra && cargo install --path .
+```
+
+Shell completions: `infra completions zsh > ~/.zfunc/_infra` (also `bash`, `fish`, `elvish`, `powershell`).
+
+## Requirements
+
+| Where | What |
+|---|---|
+| Your computer | `ssh`, the `docker` CLI (Docker Desktop optional: local builds are faster), `dig`, `whois`, `curl`. macOS or Linux. |
+| Server | Ubuntu/Debian with Docker Engine and Compose v2, reachable over SSH with a key, and a user in the `docker` group with `sudo`. An [Oracle Cloud Always Free](https://www.oracle.com/cloud/free/) VM works well. |
+| Optional | The OCI CLI (finds your Oracle VMs; start/stop/reboot), the Vercel CLI (Vercel DNS), a Resend account (sending email). |
+
+## Quick start
+
+```bash
+infra setup                  # finds your server, installs the shared HTTPS proxy (once)
+infra domain add example.com # optional: register a domain you own with infra
+cd ~/projects/my-app
+infra init                   # name, address, port, database, persistent files
+infra deploy
+infra email setup example.com
+```
+
+See [Getting started](docs/getting-started.md) for the full walk-through.
 
 ## Commands
 
-| | |
+| Command | What it does |
 |---|---|
-| `infra init` | Connect the project in this folder. It detects Next.js, Vite/React, Node, Python (FastAPI/Flask/Django), Rust, Go, static sites, or your own Dockerfile. Writes `infra.toml`, plus a `Dockerfile` if you have none. |
-| `infra deploy` | Build, ship, start, health-check, route and get HTTPS. Rolls back to the previous release if the new one is unhealthy. |
-| `infra env` | Upload `.env.production` and restart (it is never committed and lives on the server with mode 600). |
-| `infra status` | CPU, RAM, swap, disk, network, containers, Docker storage, with advice when resources are tight. Also lists projects. |
-| `infra projects` | Every project, its state, URL, memory use and deploy time. |
-| `infra logs [p] [-f]` | Logs (default: the project in this folder). |
-| `infra restart / stop / start [p]` | Lifecycle. |
-| `infra clean` | Remove old releases, stopped containers and build cache. Never volumes or databases. |
-| `infra destroy <p> [--purge]` | Remove a project. Volumes are kept unless `--purge`; it asks you to type the names, and backs up to `/opt/infra/backups` first. |
-| `infra domain add <d>` | Check registration (whois), find the DNS host, connect to it with your existing sign-in, and attach the domain to this project. |
-| `infra domain list / check <d> / point <host>` | Where each domain points, HTTPS status, email records; point a host at the server. |
-| `infra email setup <d>` | admin@ / support@ / hello@: receiving, SPF, DKIM, DMARC, and sending (optional). |
-| `infra email status <d>` | Check MX, SPF, DKIM, DMARC and Resend verification. |
-| `infra email key <d> [--copy] [--env]` | The domain's Resend sending key: to the clipboard, or into this project's `.env.production` as `RESEND_API_KEY` + `SMTP_*`. |
-| `infra server status / setup / ssh / start / stop / reboot` | The VM. start/stop/reboot go through Oracle Cloud. |
-| `infra doctor` | Which tools and sign-ins are available. |
+| `infra setup` | Finds your server and installs or updates the shared proxy |
+| `infra doctor` | Shows which tools and sign-ins are available |
+| `infra login <vercel\|cloudflare\|resend\|oci>` | One-time sign-in to a provider |
+| `infra init` | Connects the project in this folder |
+| `infra deploy [--build local\|server] [--skip-dns]` | Builds and deploys it |
+| `infra env` | Uploads `.env.production` and restarts the project |
+| `infra status` / `infra projects` | Server resources, and every project |
+| `infra logs [p] [-f] [-n N]` | Shows a project's logs |
+| `infra restart` / `stop` / `start [p]` | Lifecycle |
+| `infra destroy <p> [--purge]` | Removes a project; data is kept unless `--purge`, which backs it up first |
+| `infra clean` | Removes old releases, stopped containers and build cache, never data |
+| `infra server status\|setup\|ssh\|start\|stop\|reboot` | The server itself |
+| `infra domain add\|list\|check\|point` | Domains and DNS |
+| `infra email setup\|status\|key` | Business email |
+| `infra completions <shell>` | Prints shell completions |
 
+The full reference with examples is in [docs/commands.md](docs/commands.md).
 Add `-y` to accept defaults. It never approves deletions, and never approves DNS changes that remove records.
 
-## How sign-in works (no API keys to manage)
+## Documentation
 
-| Provider | What infra reuses | One-time step if missing |
-|---|---|---|
-| Oracle Cloud | `~/.oci/config` from the OCI CLI | `infra login oci` (browser) |
-| Server | your SSH key and `~/.ssh/config` alias | none |
-| GitHub | `gh` CLI sign-in | `gh auth login` |
-| Vercel DNS | the Vercel CLI's own session | `infra login vercel` (browser) |
-| Cloudflare DNS | a token in the macOS Keychain | `infra login cloudflare`. Cloudflare's CLI sign-in cannot edit DNS, so this one needs a token, created once. |
-| Namecheap BasicDNS / others | nothing (no usable API) | infra prints each record, then confirms it with DNS lookups |
-| Resend (sending email) | one Full-access API key in the Keychain; infra makes a sending-only key per domain from it | `infra login resend` (Resend has no OAuth/CLI sign-in) |
+- [Getting started](docs/getting-started.md): from a fresh server to a live site
+- [Commands](docs/commands.md): every command and option
+- [Authentication](docs/authentication.md): which sign-ins are reused, and where secrets live
+- [Email](docs/email.md): receiving, sending with Resend, SPF, DKIM and DMARC
+- [Architecture](docs/architecture.md): what runs where, isolation, routing, releases
+- [Troubleshooting](docs/troubleshooting.md)
+- [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md)
 
-Registrar and DNS host are different things. A domain registered at Namecheap may have its
-DNS served by Vercel; records are then changed at Vercel. Namecheap's API needs an account
-balance threshold and a whitelisted IP, so it is not used.
+## Status
 
-## Email
+`infra` is young (0.x). It is used against real servers, but expect rough edges and command changes
+before 1.0. Issues and pull requests are welcome.
 
-`infra email setup <domain>` does all of it: it picks how mail is received, adds the domain to
-Resend for sending, writes every DNS record (DKIM, SPF, MX, DMARC) through your DNS provider, asks
-Resend to verify, and creates a sending-only key.
+## License
 
-| Need | How | Cost |
-|---|---|---|
-| **Send** as admin@/support@/hello@ (apps, Gmail "Send mail as") | **Resend**: domain created through its API, records written to DNS automatically, verified, and a sending-only key per domain. SMTP: `smtp.resend.com`, user `resend`, password = key. | Free: 3,000/month, 100/day, 3 domains (Pro $20/mo for more) |
-| **Receive** into an inbox you already have | **Forward Email** free plan (DNS only). Note: the free plan puts the destination address in public DNS. | $0 |
-| **Real mailboxes** | **Zoho Mail Forever Free** (5 users, web and mobile apps). | $0 |
-
-Resend is for sending. Its "receiving" feature delivers mail to your code through webhooks, not to a
-mailbox, and it needs the domain's lowest-priority MX record, which would clash with Zoho or Forward
-Email. So infra uses Resend to send, and Forward Email or Zoho to receive. Resend's SPF and bounce
-records go on `send.<domain>`, so they never conflict with the receiving provider.
-
-## Architecture
-
-```
-Mac: infra (Rust) ── ssh (your key, multiplexed) ──▶ your server (e.g. OCI Always Free, Ubuntu 24.04)
-  ├─ builds with local Docker when it's running         /opt/infra/proxy     Caddy, host network, :80/:443, automatic HTTPS
-  │  (docker save | ssh docker load), else on the       /opt/infra/projects/<p>/  compose.yaml  .env (600)  db.env (600)  project.json
-  │  server via DOCKER_HOST=ssh://<server>                 /opt/infra/backups   archives taken before anything is deleted
-  ├─ Vercel / Cloudflare APIs for DNS                   each project: own compose project, 127.0.0.1:<port>, memory cap,
-  └─ OCI CLI for instances; Resend API for email                           own volumes and optional private Postgres
-```
-
-* **Isolation:** each project is its own compose project, bound only to localhost, with a memory limit and log rotation. Postgres is per project, so one project can't break another's data.
-* **Routing:** one file per project in `/opt/infra/proxy/sites/`. The config is validated before reload, and the previous file is restored if Caddy rejects it.
-* **Releases:** the current and previous images are kept on the server for rollback; older ones are pruned.
-* **The 1 GB server:** next to the default memory caps (Next 384 MB, Python 320 MB, static 64 MB, Postgres 192 MB) there is 4 GB of swap. Heavy builds (Next, Rust) run on your Mac when Docker Desktop is running; infra offers to start it.
-
-
-## Legacy
-
-`infra-legacy` is the earlier bash tool. It provisions an ARM A1 VM with Terraform
-(`./infra-legacy up --retry`, which waits for A1 capacity). Its other commands are superseded. If you
-get an A1 instance, run `infra setup` and pick it; builds then run natively on arm64.
+[MIT](LICENSE)
