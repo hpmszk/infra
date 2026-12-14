@@ -12,7 +12,9 @@ pub struct Remote {
 
 impl Remote {
     pub fn new(target: &str) -> Self {
-        Remote { target: target.to_string() }
+        Remote {
+            target: target.to_string(),
+        }
     }
 
     fn cmd(&self) -> Command {
@@ -86,7 +88,12 @@ impl Remote {
 
     /// Interactive command with a terminal (logs -f, shells).
     pub fn tty(&self, command: &str) -> Result<()> {
-        let st = self.cmd().arg("-t").arg(&self.target).arg(command).status()?;
+        let st = self
+            .cmd()
+            .arg("-t")
+            .arg(&self.target)
+            .arg(command)
+            .status()?;
         if !st.success() {
             bail!("remote command exited with {}", st.code().unwrap_or(-1));
         }
@@ -109,14 +116,20 @@ impl Remote {
         child.stdin.take().unwrap().write_all(contents)?;
         let out = child.wait_with_output()?;
         if !out.status.success() {
-            bail!("could not write {path}: {}", String::from_utf8_lossy(&out.stderr).trim());
+            bail!(
+                "could not write {path}: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
         }
         Ok(())
     }
 
     /// Streams a local program's stdout into a command on the server (e.g. docker save | docker load).
     pub fn pipe_from(&self, mut local: Command, remote_cmd: &str) -> Result<()> {
-        let mut src = local.stdout(Stdio::piped()).spawn().context("could not start local command")?;
+        let mut src = local
+            .stdout(Stdio::piped())
+            .spawn()
+            .context("could not start local command")?;
         let st = self
             .cmd()
             .arg("-C")
@@ -129,6 +142,16 @@ impl Remote {
             bail!("transfer to the server failed");
         }
         Ok(())
+    }
+
+    /// Closes the shared connection, so the next command logs in again (e.g. after a group change).
+    pub fn reset(&self) {
+        let _ = self
+            .cmd()
+            .args(["-O", "exit", &self.target])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
     }
 
     pub fn reachable(&self) -> bool {

@@ -21,7 +21,9 @@ pub fn remote(g: &Global) -> Result<(Server, Remote)> {
 }
 
 pub fn proxy_installed(r: &Remote) -> bool {
-    r.check(&format!("docker inspect -f '{{{{.State.Running}}}}' {PROXY} 2>/dev/null | grep -q true"))
+    r.check(&format!(
+        "docker inspect -f '{{{{.State.Running}}}}' {PROXY} 2>/dev/null | grep -q true"
+    ))
 }
 
 fn proxy_compose() -> String {
@@ -65,13 +67,25 @@ struct Foreign {
 }
 
 fn find_foreign(r: &Remote) -> Result<Vec<Foreign>> {
-    let names = r.run(&format!("docker ps --filter publish=443 --format '{{{{.Names}}}}' | grep -vx {PROXY} || true"))?;
+    let names = r.run(&format!(
+        "docker ps --filter publish=443 --format '{{{{.Names}}}}' | grep -vx {PROXY} || true"
+    ))?;
     let mut out = vec![];
     for c in names.lines().filter(|l| !l.is_empty()) {
         let v: Value = serde_json::from_str(&r.run(&format!("docker inspect {}", sh::q(c)))?)?;
         let v = &v[0];
-        let cmd: Vec<String> = v["Config"]["Cmd"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
-        let arg = |flag: &str| cmd.iter().position(|x| x == flag).and_then(|i| cmd.get(i + 1)).cloned();
+        let cmd: Vec<String> = v["Config"]["Cmd"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|x| x.as_str().map(String::from))
+            .collect();
+        let arg = |flag: &str| {
+            cmd.iter()
+                .position(|x| x == flag)
+                .and_then(|i| cmd.get(i + 1))
+                .cloned()
+        };
         let image = v["Config"]["Image"].as_str().unwrap_or("");
         let (Some(from), Some(to)) = (arg("--from"), arg("--to")) else {
             bail!("{c} ({image}) is serving ports 80/443 with a configuration infra can't read. Stop it or move its sites into infra, then re-run.");
@@ -80,18 +94,33 @@ fn find_foreign(r: &Remote) -> Result<Vec<Foreign>> {
             bail!("{c} ({image}) is serving ports 80/443 and is not a simple Caddy reverse proxy");
         }
         // --to service:port → that service's port published on the host.
-        let (svc, port) = to.rsplit_once(':').context("could not read the proxy's upstream")?;
-        let project = v["Config"]["Labels"]["com.docker.compose.project"].as_str().unwrap_or("").to_string();
+        let (svc, port) = to
+            .rsplit_once(':')
+            .context("could not read the proxy's upstream")?;
+        let project = v["Config"]["Labels"]["com.docker.compose.project"]
+            .as_str()
+            .unwrap_or("")
+            .to_string();
         let target = r.run(&format!(
             "docker ps -q --filter label=com.docker.compose.project={} --filter label=com.docker.compose.service={} | head -1",
             sh::q(&project), sh::q(svc)
         ))?;
-        let published = r.run(&format!("docker port {} {} | head -1", target.trim(), port)).unwrap_or_default();
-        let hostport = published.trim().rsplit(':').next().unwrap_or("").to_string();
+        let published = r
+            .run(&format!("docker port {} {} | head -1", target.trim(), port))
+            .unwrap_or_default();
+        let hostport = published
+            .trim()
+            .rsplit(':')
+            .next()
+            .unwrap_or("")
+            .to_string();
         if hostport.is_empty() {
             bail!("{c} proxies to {to}, which isn't published on the server's localhost; can't adopt it safely");
         }
-        let data_volume = v["Mounts"].as_array().into_iter().flatten()
+        let data_volume = v["Mounts"]
+            .as_array()
+            .into_iter()
+            .flatten()
             .find(|m| m["Destination"] == "/data" && m["Type"] == "volume")
             .and_then(|m| m["Name"].as_str().map(String::from));
         out.push(Foreign {
@@ -99,7 +128,11 @@ fn find_foreign(r: &Remote) -> Result<Vec<Foreign>> {
             host: from.trim_start_matches("https://").to_string(),
             upstream: format!("127.0.0.1:{hostport}"),
             data_volume,
-            project: if project.is_empty() { c.to_string() } else { project },
+            project: if project.is_empty() {
+                c.to_string()
+            } else {
+                project
+            },
         });
     }
     Ok(out)
@@ -116,13 +149,17 @@ pub fn site_block(hosts: &[String], upstream: &str, note: &str) -> String {
 pub fn setup(g: &Global) -> Result<()> {
     let (s, r) = remote(g)?;
     ui::header(&format!("Preparing {} ({}) for infra", s.name, s.ip));
+    ensure_docker(&r)?;
 
     let installed = proxy_installed(&r);
     let foreign = if installed { vec![] } else { find_foreign(&r)? };
     if !foreign.is_empty() {
         ui::warn("Another proxy is serving ports 80/443:");
         for f in &foreign {
-            ui::kv(&f.container, &format!("https://{} → {}", f.host, f.upstream));
+            ui::kv(
+                &f.container,
+                &format!("https://{} → {}", f.host, f.upstream),
+            );
         }
         ui::info("infra will take over 80/443 with one shared proxy and keep these sites working:");
         ui::info("  • their routes and existing certificates are copied over");
@@ -150,8 +187,16 @@ if [ -f $R ] && ! sudo grep -q infra-web $R; then
 fi"#,
     )?;
 
-    r.write_file(&format!("{ROOT}/proxy/compose.yaml"), proxy_compose().as_bytes(), "644")?;
-    r.write_file(&format!("{ROOT}/proxy/Caddyfile"), caddyfile(g.acme_email.as_deref()).as_bytes(), "644")?;
+    r.write_file(
+        &format!("{ROOT}/proxy/compose.yaml"),
+        proxy_compose().as_bytes(),
+        "644",
+    )?;
+    r.write_file(
+        &format!("{ROOT}/proxy/Caddyfile"),
+        caddyfile(g.acme_email.as_deref()).as_bytes(),
+        "644",
+    )?;
 
     if installed {
         ui::step("Updating the proxy");
@@ -165,15 +210,37 @@ fi"#,
     r.stream(&format!("cd {ROOT}/proxy && docker compose pull -q && docker compose create --quiet-pull 2>&1 | grep -v '^$' || true"))?;
 
     for f in &foreign {
-        let site = site_block(&[f.host.clone()], &f.upstream, &format!("adopted from container {} (compose project {})", f.container, f.project));
-        r.write_file(&format!("{ROOT}/proxy/sites/ext-{}.caddy", crate::config::slug(&f.project)), site.as_bytes(), "644")?;
+        let site = site_block(
+            std::slice::from_ref(&f.host),
+            &f.upstream,
+            &format!(
+                "adopted from container {} (compose project {})",
+                f.container, f.project
+            ),
+        );
+        r.write_file(
+            &format!(
+                "{ROOT}/proxy/sites/ext-{}.caddy",
+                crate::config::slug(&f.project)
+            ),
+            site.as_bytes(),
+            "644",
+        )?;
         if let Some(vol) = &f.data_volume {
             ui::step(&format!("Copying certificates from {}", f.container));
             r.run(&format!("docker run --rm -v {}:/from:ro -v infra-proxy_data:/to alpine sh -c 'cp -an /from/. /to/'", sh::q(vol)))?;
         }
     }
 
-    let stop_old: String = foreign.iter().map(|f| format!("docker update --restart=no {c} >/dev/null && docker stop {c} >/dev/null\n", c = sh::q(&f.container))).collect();
+    let stop_old: String = foreign
+        .iter()
+        .map(|f| {
+            format!(
+                "docker update --restart=no {c} >/dev/null && docker stop {c} >/dev/null\n",
+                c = sh::q(&f.container)
+            )
+        })
+        .collect();
     let restore_old: String = foreign.iter().map(|f| format!("docker start {c} >/dev/null; docker update --restart=unless-stopped {c} >/dev/null\n", c = sh::q(&f.container))).collect();
     let checks: String = foreign.iter().map(|f| format!(
         "for i in $(seq 1 30); do c=$(curl -sk -o /dev/null -w '%{{http_code}}' --resolve {h}:443:127.0.0.1 https://{h}/ || true); [ \"$c\" != 000 ] && [ \"$c\" -lt 500 ] && break; sleep 1; done; [ \"$c\" != 000 ] && [ \"$c\" -lt 500 ] || {{ echo \"{h} answered $c\" >&2; exit 1; }}\n",
@@ -187,15 +254,50 @@ fi"#,
     if let Err(e) = res {
         ui::fail(&format!("The new proxy didn't come up: {e}"));
         ui::step("Rolling back to the previous proxy");
-        let logs = r.run(&format!("docker logs --tail 20 {PROXY} 2>&1 || true")).unwrap_or_default();
-        r.run(&format!("cd {ROOT}/proxy && docker compose down >/dev/null 2>&1 || true\n{restore_old}"))?;
+        let logs = r
+            .run(&format!("docker logs --tail 20 {PROXY} 2>&1 || true"))
+            .unwrap_or_default();
+        r.run(&format!(
+            "cd {ROOT}/proxy && docker compose down >/dev/null 2>&1 || true\n{restore_old}"
+        ))?;
         eprintln!("{logs}");
         bail!("setup rolled back; the old proxy is serving again");
     }
     for f in &foreign {
-        ui::ok(&format!("https://{} now served by the shared proxy", f.host));
+        ui::ok(&format!(
+            "https://{} now served by the shared proxy",
+            f.host
+        ));
     }
     ui::ok("Shared proxy running: every project gets HTTPS automatically");
+    Ok(())
+}
+
+/// Installs Docker Engine + Compose on a fresh server (Docker's official script), after asking.
+fn ensure_docker(r: &Remote) -> Result<()> {
+    if r.check("docker compose version >/dev/null 2>&1 && docker info >/dev/null 2>&1") {
+        return Ok(());
+    }
+    if !r.check("command -v docker >/dev/null") {
+        ui::warn("Docker isn't installed on the server.");
+        if !ui::confirm(
+            "Install Docker Engine and Compose now (official get.docker.com script)?",
+            true,
+        )? {
+            bail!("infra needs Docker on the server");
+        }
+        ui::step("Installing Docker (a minute or two)");
+        r.stream("curl -fsSL https://get.docker.com | sudo sh >/dev/null && sudo systemctl enable --now docker >/dev/null")?;
+    }
+    if !r.check("id -nG | grep -qw docker") {
+        ui::step("Letting your SSH user run Docker");
+        r.run("sudo usermod -aG docker \"$USER\"")?;
+    }
+    r.reset();
+    if !r.check("docker compose version >/dev/null 2>&1 && docker info >/dev/null 2>&1") {
+        bail!("Docker is installed but not usable by your SSH user yet; log out and back in, or check 'sudo systemctl status docker'");
+    }
+    ui::ok("Docker is ready");
     Ok(())
 }
 
@@ -271,13 +373,31 @@ docker system df --format 'df {{json .}}'
 pub fn snapshot(r: &Remote) -> Result<Snapshot> {
     let out = r.run(SNAPSHOT)?;
     let mut s = Snapshot {
-        mem_total: 0, mem_avail: 0, swap_total: 0, swap_free: 0, cpus: 1, load: String::new(), cpu_pct: 0.0,
-        disk_size: 0, disk_used: 0, disk_avail: 0, rx_rate: 0, tx_rate: 0, rx_total: 0, tx_total: 0, uptime_s: 0,
-        containers: vec![], stats: vec![], df: vec![],
+        mem_total: 0,
+        mem_avail: 0,
+        swap_total: 0,
+        swap_free: 0,
+        cpus: 1,
+        load: String::new(),
+        cpu_pct: 0.0,
+        disk_size: 0,
+        disk_used: 0,
+        disk_avail: 0,
+        rx_rate: 0,
+        tx_rate: 0,
+        rx_total: 0,
+        tx_total: 0,
+        uptime_s: 0,
+        containers: vec![],
+        stats: vec![],
+        df: vec![],
     };
     for line in out.lines() {
         let (k, rest) = line.split_once(' ').unwrap_or((line, ""));
-        let nums: Vec<f64> = rest.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+        let nums: Vec<f64> = rest
+            .split_whitespace()
+            .filter_map(|x| x.parse().ok())
+            .collect();
         match k {
             "cpu" if nums.len() == 4 => {
                 let (t, i) = (nums[2] - nums[0], nums[3] - nums[1]);
@@ -301,7 +421,9 @@ pub fn snapshot(r: &Remote) -> Result<Snapshot> {
                 s.disk_avail = nums[2] as u64;
             }
             "uptime" => s.uptime_s = nums.first().copied().unwrap_or(0.0) as u64,
-            "ps" => s.containers.extend(serde_json::from_str::<Value>(rest).ok()),
+            "ps" => s
+                .containers
+                .extend(serde_json::from_str::<Value>(rest).ok()),
             "st" => s.stats.extend(serde_json::from_str::<Value>(rest).ok()),
             "df" => s.df.extend(serde_json::from_str::<Value>(rest).ok()),
             _ => {}
@@ -327,13 +449,23 @@ pub fn parse_size(s: &str) -> u64 {
 }
 
 fn pct(a: u64, b: u64) -> f64 {
-    if b == 0 { 0.0 } else { 100.0 * a as f64 / b as f64 }
+    if b == 0 {
+        0.0
+    } else {
+        100.0 * a as f64 / b as f64
+    }
 }
 
 fn bar(p: f64) -> String {
     let n = ((p / 100.0) * 20.0).round().clamp(0.0, 20.0) as usize;
     let s = format!("{}{}", "█".repeat(n), "░".repeat(20 - n));
-    if p >= 85.0 { console::style(s).red().to_string() } else if p >= 65.0 { console::style(s).yellow().to_string() } else { console::style(s).green().to_string() }
+    if p >= 85.0 {
+        console::style(s).red().to_string()
+    } else if p >= 65.0 {
+        console::style(s).yellow().to_string()
+    } else {
+        console::style(s).green().to_string()
+    }
 }
 
 pub fn status(g: &Global) -> Result<()> {
@@ -345,15 +477,58 @@ pub fn status(g: &Global) -> Result<()> {
     let dp = pct(snap.disk_used, snap.disk_size);
     let swap_used = snap.swap_total - snap.swap_free;
 
-    ui::header(&format!("{}  ·  {}  ·  {}  ·  up {}d", s.name, s.ip, s.arch, snap.uptime_s / 86400));
-    println!("  {:<8} {} {:>5.1}%  {} of {} used, {} available", "Memory", bar(mp), mp, ui::bytes(used), ui::bytes(snap.mem_total), ui::bytes(snap.mem_avail));
+    ui::header(&format!(
+        "{}  ·  {}  ·  {}  ·  up {}d",
+        s.name,
+        s.ip,
+        s.arch,
+        snap.uptime_s / 86400
+    ));
+    println!(
+        "  {:<8} {} {:>5.1}%  {} of {} used, {} available",
+        "Memory",
+        bar(mp),
+        mp,
+        ui::bytes(used),
+        ui::bytes(snap.mem_total),
+        ui::bytes(snap.mem_avail)
+    );
     if snap.swap_total > 0 {
         let sp = pct(swap_used, snap.swap_total);
-        println!("  {:<8} {} {:>5.1}%  {} of {}", "Swap", bar(sp), sp, ui::bytes(swap_used), ui::bytes(snap.swap_total));
+        println!(
+            "  {:<8} {} {:>5.1}%  {} of {}",
+            "Swap",
+            bar(sp),
+            sp,
+            ui::bytes(swap_used),
+            ui::bytes(snap.swap_total)
+        );
     }
-    println!("  {:<8} {} {:>5.1}%  {} CPU(s), load {}", "CPU", bar(snap.cpu_pct), snap.cpu_pct, snap.cpus, snap.load);
-    println!("  {:<8} {} {:>5.1}%  {} of {} used, {} free", "Disk", bar(dp), dp, ui::bytes(snap.disk_used), ui::bytes(snap.disk_size), ui::bytes(snap.disk_avail));
-    println!("  {:<8} ↓ {}/s  ↑ {}/s   (since boot ↓ {}  ↑ {})", "Network", ui::bytes(snap.rx_rate), ui::bytes(snap.tx_rate), ui::bytes(snap.rx_total), ui::bytes(snap.tx_total));
+    println!(
+        "  {:<8} {} {:>5.1}%  {} CPU(s), load {}",
+        "CPU",
+        bar(snap.cpu_pct),
+        snap.cpu_pct,
+        snap.cpus,
+        snap.load
+    );
+    println!(
+        "  {:<8} {} {:>5.1}%  {} of {} used, {} free",
+        "Disk",
+        bar(dp),
+        dp,
+        ui::bytes(snap.disk_used),
+        ui::bytes(snap.disk_size),
+        ui::bytes(snap.disk_avail)
+    );
+    println!(
+        "  {:<8} ↓ {}/s  ↑ {}/s   (since boot ↓ {}  ↑ {})",
+        "Network",
+        ui::bytes(snap.rx_rate),
+        ui::bytes(snap.tx_rate),
+        ui::bytes(snap.rx_total),
+        ui::bytes(snap.tx_total)
+    );
 
     ui::header("Containers");
     let mut rows = vec![];
@@ -361,41 +536,68 @@ pub fn status(g: &Global) -> Result<()> {
     for c in &snap.containers {
         let name = c["Names"].as_str().unwrap_or("");
         let st = snap.stats.iter().find(|x| x["Name"] == name);
-        let mem = st.map(|x| parse_size(x["MemUsage"].as_str().unwrap_or(""))).unwrap_or(0);
+        let mem = st
+            .map(|x| parse_size(x["MemUsage"].as_str().unwrap_or("")))
+            .unwrap_or(0);
         by_mem.push((mem, name.to_string()));
         rows.push(vec![
             name.to_string(),
             c["State"].as_str().unwrap_or("").to_string(),
             c["Status"].as_str().unwrap_or("").to_string(),
-            st.map(|x| x["CPUPerc"].as_str().unwrap_or("").to_string()).unwrap_or_default(),
-            st.map(|x| x["MemUsage"].as_str().unwrap_or("").to_string()).unwrap_or_default(),
+            st.map(|x| x["CPUPerc"].as_str().unwrap_or("").to_string())
+                .unwrap_or_default(),
+            st.map(|x| x["MemUsage"].as_str().unwrap_or("").to_string())
+                .unwrap_or_default(),
         ]);
     }
     ui::table(&["NAME", "STATE", "STATUS", "CPU", "MEMORY"], &rows);
 
     ui::header("Storage (Docker)");
-    let rows: Vec<Vec<String>> = snap.df.iter().map(|d| vec![
-        d["Type"].as_str().unwrap_or("").to_string(),
-        d["TotalCount"].as_str().map(String::from).unwrap_or_else(|| d["TotalCount"].to_string()),
-        d["Size"].as_str().unwrap_or("").to_string(),
-        d["Reclaimable"].as_str().unwrap_or("").to_string(),
-    ]).collect();
+    let rows: Vec<Vec<String>> = snap
+        .df
+        .iter()
+        .map(|d| {
+            vec![
+                d["Type"].as_str().unwrap_or("").to_string(),
+                d["TotalCount"]
+                    .as_str()
+                    .map(String::from)
+                    .unwrap_or_else(|| d["TotalCount"].to_string()),
+                d["Size"].as_str().unwrap_or("").to_string(),
+                d["Reclaimable"].as_str().unwrap_or("").to_string(),
+            ]
+        })
+        .collect();
     ui::table(&["TYPE", "COUNT", "SIZE", "RECLAIMABLE"], &rows);
 
     // Advice when resources run short.
     let mut advice = vec![];
     if mp > 85.0 || snap.mem_avail < 150 * 1024 * 1024 {
-        by_mem.sort_by(|a, b| b.0.cmp(&a.0));
-        let top: Vec<String> = by_mem.iter().take(3).filter(|x| x.0 > 0).map(|(m, n)| format!("{n} ({})", ui::bytes(*m))).collect();
-        advice.push(format!("Memory is tight. Biggest users: {}. Stop what you don't need: infra stop <project>", top.join(", ")));
+        by_mem.sort_by_key(|b| std::cmp::Reverse(b.0));
+        let top: Vec<String> = by_mem
+            .iter()
+            .take(3)
+            .filter(|x| x.0 > 0)
+            .map(|(m, n)| format!("{n} ({})", ui::bytes(*m)))
+            .collect();
+        advice.push(format!(
+            "Memory is tight. Biggest users: {}. Stop what you don't need: infra stop <project>",
+            top.join(", ")
+        ));
     }
     if pct(swap_used, snap.swap_total) > 50.0 {
-        advice.push("Heavy swap use slows everything down; consider stopping idle projects.".into());
+        advice
+            .push("Heavy swap use slows everything down; consider stopping idle projects.".into());
     }
     if dp > 80.0 {
-        advice.push("Disk is over 80%: run 'infra clean' to remove unused images and build cache.".into());
+        advice.push(
+            "Disk is over 80%: run 'infra clean' to remove unused images and build cache.".into(),
+        );
     }
-    if snap.df.iter().any(|d| d["Type"] == "Build Cache" && parse_size(d["Size"].as_str().unwrap_or("")) > 2 * 1024 * 1024 * 1024) {
+    if snap.df.iter().any(|d| {
+        d["Type"] == "Build Cache"
+            && parse_size(d["Size"].as_str().unwrap_or("")) > 2 * 1024 * 1024 * 1024
+    }) {
         advice.push("Docker build cache is over 2 GB: 'infra clean' frees it.".into());
     }
     if !advice.is_empty() {
@@ -420,14 +622,23 @@ pub fn clean(g: &Global) -> Result<()> {
     let mut old_images = vec![];
     for l in images.lines() {
         let mut p = l.split_whitespace();
-        let (Some(tag), Some(_id), Some(size)) = (p.next(), p.next(), p.next()) else { continue };
+        let (Some(tag), Some(_id), Some(size)) = (p.next(), p.next(), p.next()) else {
+            continue;
+        };
         if !keep.contains(&tag) && !in_use.lines().any(|u| u == tag) {
             old_images.push((tag.to_string(), size.to_string()));
         }
     }
     let stopped = r.run("docker ps -a --filter status=exited --filter label=infra.project --format '{{.Names}}' || true")?;
-    let dangling = r.run("docker images -f dangling=true -q | wc -l")?.trim().parse::<u32>().unwrap_or(0);
-    let cache = r.run("docker system df --format '{{.Type}} {{.Size}}' | awk '/Build Cache/{print $3}'")?.trim().to_string();
+    let dangling = r
+        .run("docker images -f dangling=true -q | wc -l")?
+        .trim()
+        .parse::<u32>()
+        .unwrap_or(0);
+    let cache = r
+        .run("docker system df --format '{{.Type}} {{.Size}}' | awk '/Build Cache/{print $3}'")?
+        .trim()
+        .to_string();
     let orphans = r.run("docker volume ls -qf dangling=true || true")?;
 
     let mut rows = vec![];
@@ -435,13 +646,25 @@ pub fn clean(g: &Global) -> Result<()> {
         rows.push(vec!["old release image".into(), t.clone(), s.clone()]);
     }
     for c in stopped.lines().filter(|l| !l.is_empty()) {
-        rows.push(vec!["stopped container".into(), c.to_string(), String::new()]);
+        rows.push(vec![
+            "stopped container".into(),
+            c.to_string(),
+            String::new(),
+        ]);
     }
     if dangling > 0 {
-        rows.push(vec!["untagged images".into(), format!("{dangling} image(s)"), String::new()]);
+        rows.push(vec![
+            "untagged images".into(),
+            format!("{dangling} image(s)"),
+            String::new(),
+        ]);
     }
     if !cache.is_empty() && cache != "0B" {
-        rows.push(vec!["build cache".into(), "docker builder cache".into(), cache.clone()]);
+        rows.push(vec![
+            "build cache".into(),
+            "docker builder cache".into(),
+            cache.clone(),
+        ]);
     }
     if rows.is_empty() {
         ui::ok("Nothing to clean");
@@ -455,18 +678,34 @@ pub fn clean(g: &Global) -> Result<()> {
         }
         ui::info("Delete a project's data only with: infra destroy <project> --purge");
     }
-    if rows.is_empty() || !ui::confirm("Remove the items above? Databases and volumes are not touched.", true)? {
+    if rows.is_empty()
+        || !ui::confirm(
+            "Remove the items above? Databases and volumes are not touched.",
+            true,
+        )?
+    {
         return Ok(());
     }
-    let before = r.run("df -B1 --output=avail / | tail -1")?.trim().parse::<u64>().unwrap_or(0);
+    let before = r
+        .run("df -B1 --output=avail / | tail -1")?
+        .trim()
+        .parse::<u64>()
+        .unwrap_or(0);
     let mut script = String::new();
     for (t, _) in &old_images {
         script.push_str(&format!("docker rmi {} >/dev/null || true\n", sh::q(t)));
     }
     script.push_str("docker container prune -f --filter label=infra.project >/dev/null\ndocker image prune -f >/dev/null\ndocker builder prune -af >/dev/null\n");
     r.run(&script)?;
-    let after = r.run("df -B1 --output=avail / | tail -1")?.trim().parse::<u64>().unwrap_or(0);
-    ui::ok(&format!("Freed {}", ui::bytes(after.saturating_sub(before))));
+    let after = r
+        .run("df -B1 --output=avail / | tail -1")?
+        .trim()
+        .parse::<u64>()
+        .unwrap_or(0);
+    ui::ok(&format!(
+        "Freed {}",
+        ui::bytes(after.saturating_sub(before))
+    ));
     Ok(())
 }
 
@@ -480,7 +719,17 @@ pub fn discover() -> Result<Option<Server>> {
         match crate::oci::instances() {
             Ok(list) => {
                 for i in list {
-                    ui::kv(&i.name, &format!("{} · {} OCPU · {} GB · {} · {}", i.shape, i.ocpus, i.memory_gb, i.state, i.public_ip.clone().unwrap_or_else(|| "no public IP".into())));
+                    ui::kv(
+                        &i.name,
+                        &format!(
+                            "{} · {} OCPU · {} GB · {} · {}",
+                            i.shape,
+                            i.ocpus,
+                            i.memory_gb,
+                            i.state,
+                            i.public_ip.clone().unwrap_or_else(|| "no public IP".into())
+                        ),
+                    );
                     if let Some(ip) = i.public_ip {
                         candidates.push((i.name, ip, Some(i.id), None));
                     }
@@ -498,18 +747,34 @@ pub fn discover() -> Result<Option<Server>> {
         let target = alias.clone().unwrap_or_else(|| format!("ubuntu@{ip}"));
         let r = Remote::new(&target);
         if r.reachable() {
-            ui::ok(&format!("SSH works for {name} via '{target}' (your existing key)"));
+            ui::ok(&format!(
+                "SSH works for {name} via '{target}' (your existing key)"
+            ));
             chosen = Some((name.clone(), ip.clone(), target, ocid.clone()));
             break;
         } else {
             ui::warn(&format!("{name}: SSH as '{target}' failed"));
         }
     }
-    let Some((name, ip, target, ocid)) = chosen else { return Ok(None) };
+    let Some((name, ip, target, ocid)) = chosen else {
+        return Ok(None);
+    };
     let r = Remote::new(&target);
     let m = r.run("uname -m")?;
-    let arch = if m.trim() == "aarch64" { "arm64" } else { "amd64" }.to_string();
-    Ok(Some(Server { name, ip, ssh: target, arch, oci_instance_id: ocid, region: crate::oci::region() }))
+    let arch = if m.trim() == "aarch64" {
+        "arm64"
+    } else {
+        "amd64"
+    }
+    .to_string();
+    Ok(Some(Server {
+        name,
+        ip,
+        ssh: target,
+        arch,
+        oci_instance_id: ocid,
+        region: crate::oci::region(),
+    }))
 }
 
 /// (alias, HostName) pairs from ~/.ssh/config, following Include lines one level.
@@ -526,7 +791,13 @@ pub fn ssh_hosts() -> Vec<(String, String)> {
             let (k, v) = l.split_once(char::is_whitespace).unwrap_or((l, ""));
             match k.to_lowercase().as_str() {
                 "include" if i == 0 => files.push(v.trim().trim_matches('"').replace('~', &home)),
-                "host" => cur = v.split_whitespace().filter(|h| !h.contains('*')).map(String::from).collect(),
+                "host" => {
+                    cur = v
+                        .split_whitespace()
+                        .filter(|h| !h.contains('*'))
+                        .map(String::from)
+                        .collect()
+                }
                 "hostname" => {
                     for a in &cur {
                         out.push((a.clone(), v.trim().to_string()));
