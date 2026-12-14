@@ -60,7 +60,7 @@ curl -fsSL https://raw.githubusercontent.com/hpmszk/infra/main/install.sh | sh
 **With Cargo:**
 
 ```bash
-cargo install --git https://github.com/hpmszk/infra --tag v0.1.0
+cargo install --git https://github.com/hpmszk/infra --tag v0.1.1
 ```
 
 **From source:**

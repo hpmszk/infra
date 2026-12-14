@@ -6,6 +6,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-14
+
+### Fixed
+- `infra email setup` no longer writes Resend's receiving MX record. Resend names it `@`, which wasn't
+  recognised as the domain apex, so it was added next to an existing provider (e.g. Zoho) with a lower
+  priority and took over mail delivery. `@` now means the apex everywhere, and setup warns when
+  receiving is enabled in Resend while another provider handles the mail.
+- `infra email status` shows the provider that actually receives mail (lowest MX priority) and warns
+  when several providers are listed.
+- A null MX record (`0 .`, "this domain accepts no mail") is reported as no email instead of an
+  unknown provider.
+
 ## [0.1.0] - 2026-12-14
 
 First release.
@@ -30,5 +42,6 @@ First release.
 - Secrets in the macOS Keychain or the Linux Secret Service; `infra login`, `infra doctor`,
   `infra completions`.
 
-[Unreleased]: https://github.com/hpmszk/infra/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/hpmszk/infra/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/hpmszk/infra/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/hpmszk/infra/releases/tag/v0.1.0

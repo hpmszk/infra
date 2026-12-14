@@ -1,6 +1,6 @@
 [package]
 name = "infra"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "One CLI to deploy any project to your own server, with its domain, DNS, HTTPS and business email"
 repository = "https://github.com/hpmszk/infra"
