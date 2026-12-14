@@ -36,7 +36,9 @@ pub fn available() -> bool {
 }
 
 pub fn tenancy() -> Result<String> {
-    conf("tenancy").context("~/.oci/config has no tenancy: run 'oci session authenticate' or 'infra login oci'")
+    conf("tenancy").context(
+        "~/.oci/config has no tenancy: run 'oci session authenticate' or 'infra login oci'",
+    )
 }
 
 pub fn region() -> Option<String> {
@@ -58,11 +60,16 @@ pub fn call(args: &[&str]) -> Result<Value> {
     let out = c.output().context("could not run the oci CLI")?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        let msg = serde_json::from_str::<Value>(err.trim().trim_start_matches("ServiceError:").trim())
-            .ok()
-            .and_then(|v| v["message"].as_str().map(String::from))
-            .unwrap_or_else(|| err.lines().last().unwrap_or("").to_string());
-        bail!("oci {}: {}", args[..2.min(args.len())].join(" "), msg.trim());
+        let msg =
+            serde_json::from_str::<Value>(err.trim().trim_start_matches("ServiceError:").trim())
+                .ok()
+                .and_then(|v| v["message"].as_str().map(String::from))
+                .unwrap_or_else(|| err.lines().last().unwrap_or("").to_string());
+        bail!(
+            "oci {}: {}",
+            args[..2.min(args.len())].join(" "),
+            msg.trim()
+        );
     }
     let s = String::from_utf8_lossy(&out.stdout);
     if s.trim().is_empty() {
@@ -85,7 +92,16 @@ pub struct Instance {
 pub fn instances() -> Result<Vec<Instance>> {
     let t = tenancy()?;
     let mut comps = vec![t.clone()];
-    if let Ok(v) = call(&["iam", "compartment", "list", "--compartment-id", &t, "--compartment-id-in-subtree", "true", "--all"]) {
+    if let Ok(v) = call(&[
+        "iam",
+        "compartment",
+        "list",
+        "--compartment-id",
+        &t,
+        "--compartment-id-in-subtree",
+        "true",
+        "--all",
+    ]) {
         for c in v["data"].as_array().into_iter().flatten() {
             if c["lifecycle-state"] == "ACTIVE" {
                 comps.extend(c["id"].as_str().map(String::from));
@@ -94,7 +110,14 @@ pub fn instances() -> Result<Vec<Instance>> {
     }
     let mut out = vec![];
     for comp in comps {
-        let v = call(&["compute", "instance", "list", "--compartment-id", &comp, "--all"])?;
+        let v = call(&[
+            "compute",
+            "instance",
+            "list",
+            "--compartment-id",
+            &comp,
+            "--all",
+        ])?;
         for i in v["data"].as_array().into_iter().flatten() {
             let state = i["lifecycle-state"].as_str().unwrap_or("").to_string();
             if state == "TERMINATED" {

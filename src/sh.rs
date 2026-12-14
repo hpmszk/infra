@@ -50,7 +50,10 @@ pub fn run_tty_in(dir: &std::path::Path, bin: &str, args: &[&str]) -> Result<()>
         .status()
         .with_context(|| format!("could not start {bin}"))?;
     if !st.success() {
-        bail!("{bin} {} failed (output above)", args.first().copied().unwrap_or(""));
+        bail!(
+            "{bin} {} failed (output above)",
+            args.first().copied().unwrap_or("")
+        );
     }
     Ok(())
 }
@@ -78,7 +81,10 @@ pub fn dig(rtype: &str, name: &str, server: Option<&str>) -> Vec<String> {
         .map(|l| {
             if rtype == "TXT" {
                 // "a" "b" → ab (long TXT records come split)
-                l.split("\" \"").collect::<String>().trim_matches('"').to_string()
+                l.split("\" \"")
+                    .collect::<String>()
+                    .trim_matches('"')
+                    .to_string()
             } else {
                 l
             }
