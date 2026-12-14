@@ -51,6 +51,9 @@ say "Installed $("$DIR/infra" --version) to $DIR/infra"
 
 case ":$PATH:" in
   *":$DIR:"*) ;;
-  *) printf '\nAdd %s to your PATH, e.g.:\n  echo '\''export PATH="%s:$PATH"'\'' >> ~/.zshrc\n' "$DIR" "$DIR" ;;
+  *)
+    printf '\nAdd %s to your PATH, e.g.:\n' "$DIR"
+    printf '  echo %s >> ~/.zshrc\n' "'export PATH=\"$DIR:\$PATH\"'"
+    ;;
 esac
 printf '\nNext: infra setup\n'
